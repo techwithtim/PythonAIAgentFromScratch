@@ -224,7 +224,7 @@ class ScientificResearchContext(WebResearchContext):
         return self.asta_backend is not None or self.mcp.asta_available
 
     def search_asta(self, query: str) -> dict:
-        """Complement Paper Finder only if evidence is insufficient or it failed; anonymous access supported."""
+        """Inactive integration retained for future reactivation; not exposed to the agent."""
         self.mcp.trace = self.trace
 
         def backend(value):
@@ -236,7 +236,7 @@ class ScientificResearchContext(WebResearchContext):
         return self._scientific_lookup("search_asta", query, backend)
 
     def search_paper_finder(self, query: str) -> dict:
-        """Always try FIRST. Use English academic keywords (2–200 chars); fetch available abstracts, not PDFs."""
+        """Additional fallback after OpenAlex and arXiv are insufficient. Use English academic keywords (2–200 chars); no PDFs."""
         self.mcp.trace = self.trace
         def backend(value):
             before = len(self.mcp.diagnostics)
@@ -337,23 +337,25 @@ class ScientificResearchContext(WebResearchContext):
             self.errors.append(name + ": invalid_response")
             self.trace.emit("tool_error", tool=name, error_code="invalid_response")
             result = {"status": "error", "error_code": "invalid_response"}
+        configuration = ({"authentication_configured": self.client.use_keys and bool(os.environ.get("OPENALEX_API_KEY"))}
+                         if name == "search_openalex" else {})
         self.trace.emit("provider_checked", tool=name, status=result["status"],
                         error_code=result.get("error_code"), latency_ms=round((time.monotonic()-started)*1000),
                         result_count=len(result.get("results", [])),
-                        usable_abstracts=sum(bool(r.get("abstract")) for r in result.get("results", [])))
+                        usable_abstracts=sum(bool(r.get("abstract")) for r in result.get("results", [])), **configuration)
         self.scientific_cache[key] = result
         return result
 
     def search_semantic_scholar(self, query: str) -> dict:
-        """LAST RESORT only after Paper Finder, complementary Asta, OpenAlex and arXiv cannot supply enough evidence."""
+        """LAST RESORT only after OpenAlex, complementary arXiv and Paper Finder cannot supply enough evidence."""
         return self._scientific_lookup("search_semantic_scholar", query, self.client.semantic_scholar)
 
     def search_openalex(self, query: str) -> dict:
-        """Fallback after Paper Finder and Asta are insufficient. Relevance-ordered metadata and abstracts only."""
+        """Primary scientific source: always try FIRST. Relevance-ordered metadata/abstracts; use arXiv if insufficient or unavailable."""
         return self._scientific_lookup("search_openalex", query, self.client.openalex)
 
     def search_arxiv(self, query: str) -> dict:
-        """Late fallback after OpenAlex, especially AI/CS preprints. Use keywords or ti:/abs:/cat: field queries; no PDFs."""
+        """Complement OpenAlex when evidence is insufficient, even after success; FIRST fallback on failure, especially AI/CS preprints. Use keywords or ti:/abs:/cat: fields; no PDFs."""
         return self._scientific_lookup("search_arxiv", query, self.client.arxiv)
 
 

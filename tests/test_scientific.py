@@ -118,19 +118,22 @@ class ScientificTests(unittest.TestCase):
             self.assertNotIn("api_key", get.call_args.kwargs["params"])
         self.assertNotIn("fixture-private-value", context.trace.path.read_text())
 
-    def test_semantic_429_agent_recovers_with_openalex(self):
-        get = Mock(side_effect=[response(status=429), response(openalex_data())])
+    def test_openalex_429_agent_recovers_with_arxiv(self):
+        get = Mock(return_value=response(status=429))
         context = self.context(get)
-        outcome, _ = self.execute([baseline.tool_call("search_semantic_scholar"), baseline.tool_call("search_openalex"), final_science()], context)
+        context.client.arxiv = Mock(return_value=[make_paper(title=f"Fixture {i}", abstract="Fixture evidence", year=2026,
+            url=f"https://example.org/paper-{i}", database="arxiv") for i in (1,2)])
+        outcome, _ = self.execute([baseline.tool_call("search_openalex"), baseline.tool_call("search_arxiv"), final_science()], context)
         self.assertEqual(outcome.status, "degraded")
-        self.assertEqual(context.calls, ["search_semantic_scholar", "search_openalex"])
-        self.assertEqual(get.call_count, 2)
+        self.assertEqual(context.calls, ["search_openalex", "search_arxiv"])
+        self.assertEqual(get.call_count, 1)
+        context.client.arxiv.assert_called_once()
         self.assertIn("تعذّر الوصول", outcome.response.summary)
         self.assertTrue(any(e["event"] == "tool_error" for e in read_trace(context.trace.path)))
 
     def test_mode_tools_are_isolated(self):
         names = {tool.name for tool in build_tools(self.context())}
-        self.assertEqual(names, {"search_paper_finder", "search_asta", "search_semantic_scholar", "search_openalex", "search_arxiv", "save_report_to_disk"})
+        self.assertEqual(names, {"search_paper_finder", "search_semantic_scholar", "search_openalex", "search_arxiv", "save_report_to_disk"})
         model, session = baseline.OfflineTests.model(self, [])
         session.mode = "scientific"
         with self.assertRaises(BudgetStop):

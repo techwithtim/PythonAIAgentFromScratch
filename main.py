@@ -76,7 +76,7 @@ class SafeConsoleCallback(StdOutCallbackHandler):
         pass
 
     def on_agent_action(self, action: Any, **kwargs: Any) -> None:
-        if action.tool in {"exa_search", "search_paper_finder", "search_asta", "duckduckgo_search", "wikipedia_lookup", "save_report_to_disk",
+        if action.tool in {"exa_search", "search_paper_finder", "duckduckgo_search", "wikipedia_lookup", "save_report_to_disk",
                            "search_semantic_scholar", "search_openalex", "search_arxiv"}:
             LOGGER.info("Tool requested: %s", action.tool)
 
@@ -183,12 +183,13 @@ def build_executor(model: Any, context: WebResearchContext) -> AgentExecutor:
     """Preserve the tutorial prompt/tool-calling-agent/executor structure."""
     parser = PydanticOutputParser(pydantic_object=ResearchResponse)
     mode_instructions = ("""You are a Scientific Research assistant. Use only academic tools for evidence.
-Always attempt search_paper_finder FIRST, using concise English academic keywords (2-200 chars).
+Always attempt search_openalex FIRST, using concise English academic keywords.
 Successful retrieval is not sufficient evidence. Assess direct support for the user's specific
 question, usable abstracts, independent papers, aspect coverage, diversity and limitations.
-Use search_asta as a complementary source when Paper Finder fails or is insufficient,
-including partial success. If still insufficient, try search_openalex, then search_arxiv
-(especially AI/CS preprints), and search_semantic_scholar LAST. Never call all providers
+Use search_arxiv as the complementary source and first fallback when OpenAlex fails
+OR provides insufficient evidence, including partial success, especially for AI/CS preprints.
+If still insufficient, use search_paper_finder with 2-200 character academic keywords
+as an additional fallback, and search_semantic_scholar LAST. Never call all providers
 unnecessarily; stop when evidence supports a suitably limited answer. You may reformulate
 queries. Do not retry unavailable providers with unchanged configuration. Scientific tool results contain titles, authors, years and available
 abstracts. Synthesize only available abstracts. Never infer findings from a title

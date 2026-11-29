@@ -194,13 +194,13 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(context.exa_search("")["error_code"], "invalid_query")
         fallback.assert_not_called()
 
-    def test_missing_asta_key_uses_anonymous_requests_and_exposes_tool(self):
+    def test_retained_asta_client_supports_anonymous_access_but_is_not_exposed(self):
         with patch.dict(os.environ, {}, clear=True):
             post = transport({"structuredContent": {"result": [PAPER]}}, provider="asta")
             client = MCPClient(post=post)
             self.assertEqual(len(client.asta_search("education")), 1)
             self.assertNotIn("x-api-key", post.call_args.kwargs["headers"])
-            self.assertIn("search_asta", [tool.name for tool in build_tools(ScientificResearchContext(mcp=client))])
+            self.assertNotIn("search_asta", [tool.name for tool in build_tools(ScientificResearchContext(mcp=client))])
 
     def test_asta_auth_sent_only_to_asta_and_abstracts_normalized(self):
         with patch.dict(os.environ, {"ASTA_TOOL_KEY": "offline-fixture-only"}):
@@ -236,7 +236,7 @@ class MCPTests(unittest.TestCase):
             context.search_asta("education")
         self.assertEqual(context.sources, {})
 
-    def test_semantic_scholar_recovers_with_asta_then_openalex_on_failure(self):
+    def test_retained_asta_adapter_can_be_exercised_directly_without_agent_exposure(self):
         from research_models import make_paper
         paper = make_paper(title=PAPER["title"], authors=[], year=2026, url=PAPER["url"], abstract=PAPER["abstract"], database="asta")
         for asta_ok in [True, False]:
@@ -276,10 +276,10 @@ class MCPTests(unittest.TestCase):
         science = [tool.name for tool in build_tools(ScientificResearchContext(asta_backend=lambda query: []))]
         self.assertIn("exa_search", web)
         self.assertNotIn("search_asta", web)
-        self.assertIn("search_asta", science)
+        self.assertNotIn("search_asta", science)
         self.assertNotIn("exa_search", science)
 
-    def test_scientific_agent_asta_uses_existing_budget_and_trace(self):
+    def test_scientific_agent_cannot_execute_asta_even_if_model_requests_it(self):
         with patch.dict(os.environ, {"ASTA_TOOL_KEY": "offline-fixture-only"}):
             context = ScientificResearchContext(mcp=MCPClient(post=transport(
                 {"content": [{"type": "text", "text": json.dumps(PAPER)}]}, provider="asta")))
@@ -291,10 +291,12 @@ class MCPTests(unittest.TestCase):
             session.trace = context.trace
             with contextlib.redirect_stdout(io.StringIO()):
                 outcome = run_research("Research on learning", model, context)
-        self.assertIsNotNone(outcome.response, outcome.reason)
+        self.assertIsNone(outcome.response)
+        self.assertEqual(outcome.status, "no_evidence")
         self.assertEqual(session.calls, 2)
-        self.assertEqual(outcome.response.tools_used, ["search_asta"])
-        self.assertIn("Fixture Author", context.final_content)
+        self.assertEqual(context.calls, [])
+        self.assertEqual(context.mcp.requests, 0)
+        self.assertIsNone(context.final_content)
         events = read_trace(context.trace.path)
         self.assertEqual(len([e for e in events if e["event"] == "model_usage"]), 2)
         self.assertNotIn("offline-fixture-only", json.dumps(events))

@@ -14,7 +14,7 @@ This is a local, single-operator capstone application, not an authenticated mult
 ## Features
 
 - **Web Research:** Exa MCP by default, DuckDuckGo fallback, and Wikipedia support.
-- **Scientific Research:** Semantic Scholar, OpenAlex, arXiv, and optional Ai2 Asta MCP.
+- **Scientific Research:** OpenAlex REST first, complementary arXiv REST, then Paper Finder MCP and Semantic Scholar REST. Asta is temporarily disabled.
 - Structured `topic`, `summary`, `sources`, and `tools_used` output.
 - Retrieved-reference validation, scientific paper deduplication, DOI/arXiv identity checks, and numbered citations.
 - Persistent SQLite research snapshots with ID lookup, text search, UTC dates, and honest `degraded` status.
@@ -61,15 +61,15 @@ flowchart TD
 | `exa_search` | Remote Exa MCP `web_search_advanced_exa`; anonymous search, five results and highlights |
 | `duckduckgo_search` | Existing DuckDuckGo implementation; retained as fallback |
 | `wikipedia_lookup` | Public Wikipedia extracts |
+| `search_paper_finder` | Additional fallback after OpenAlex and arXiv; bounded missing-abstract retrieval |
 | `search_semantic_scholar` | Semantic Scholar metadata and abstracts |
 | `search_openalex` | OpenAlex metadata and available abstracts |
 | `search_arxiv` | arXiv metadata and abstracts |
-| `search_asta` | Optional Ai2 Asta MCP `search_papers_by_relevance` |
 | `save_report_to_disk` | Local protected writer; genuine human approval required |
 
 The MCP implementation is a small **Streamable HTTP subset** using fixed HTTPS endpoints, JSON-RPC POST requests, and bounded JSON/SSE responses. It initializes the connection, sends the initialized notification, discovers tools, and invokes an allowlisted tool. It is not a local stdio server or a full MCP SDK. No Node or MCP SDK installation is required. Discovery checks the approved remote tool name; the client constructs fixed arguments rather than adopting server-provided tool descriptions as agent instructions.
 
-Asta is not exposed to the agent unless `ASTA_TOOL_KEY` is configured. Semantic Scholar failure can recover through Asta when configured, then OpenAlex. Exa failure can try DuckDuckGo. A fallback does not guarantee that another provider will be available.
+Scientific tool priority is OpenAlex → arXiv → Paper Finder → Semantic Scholar, guided by the system prompt and tool descriptions. arXiv supplements insufficient OpenAlex evidence even after a successful search, especially for AI/CS. Asta is temporarily excluded from agent tools and model-request allowlists, even when `ASTA_TOOL_KEY` is configured; its client and adapter remain available for future reactivation. Exa failure can try DuckDuckGo. A fallback does not guarantee that another provider will be available.
 
 ## Prerequisites and Windows setup
 
@@ -113,12 +113,14 @@ Fill placeholders privately on your own machine. Never paste credentials into qu
 | `OPENAI_API_KEY` | Required for real model requests |
 | `SEMANTIC_SCHOLAR_API_KEY` | Optional academic credential |
 | `OPENALEX_API_KEY` | Optional OpenAlex credential |
-| `ASTA_TOOL_KEY` | Optional Asta MCP credential |
+| `ASTA_TOOL_KEY` | Retained Asta client credential; not needed by the active research workflow |
 | `RESEARCH_MEMORY_DB` | Optional SQLite path inside `.runtime/` |
 
 The CLI loads local `.env` configuration when a research task is started. Importing modules, showing help, checking spending, and memory-only commands do not load it.
 
 **Streamlit deliberately does not load `.env`.** A CLI child process loading that file does not configure a separately started Streamlit process. The launcher below inherits existing process environment variables or asks for the OpenAI key through hidden terminal input. It passes the value in the child environment, not command arguments, files, output, or prompts. If hidden input is unavailable it fails closed rather than echoing the credential. Optional academic credentials must already be in the process environment.
+
+For OpenAlex, configure `OPENALEX_API_KEY` privately in the CLI's ignored `.env`, or in the process environment before starting local Streamlit. On Streamlit Community Cloud, add a root-level `OPENALEX_API_KEY = "YOUR_PRIVATE_KEY"` entry in the app's **Settings → Secrets**, then reboot the app to refresh configuration. Do not nest it under a TOML section or put the real key in the repository. Streamlit exports root secrets to the process environment, which the existing REST client uses. Diagnostics record only `authentication_configured: true/false`; this indicates configuration presence, not that the key is valid. Without a key, the client retains anonymous access where the provider permits it, including safe handling of rate limits.
 
 Codex/ChatGPT sign-in is separate from the project's SDK credential. This application uses the OpenAI API endpoint and its own usage ledger; a Codex chat session is not proof of application API configuration. No claim is made that the exact same key value was used across sessions.
 
@@ -260,7 +262,7 @@ That example intentionally refuses while the target deliverable already exists. 
 
 ## Known limitations and remaining work
 
-- Scientific services can return 429, timeouts or unavailable responses. Asta live research remains unverified without its optional credential.
+- Scientific services can return 429, timeouts or unavailable responses. Asta is temporarily disabled after repeated live search timeouts; its implementation is retained.
 - Web output may exceed the fixed 1,200-token response allowance, causing invalid structured output. `finish_reason` is not currently captured, so past truncation is a supported hypothesis rather than a proven cause in every case.
 - Citations are provenance-checked, not a full semantic fact-check. Academic abstracts may be missing or truncated, and full papers are not reviewed.
 - SQLite memory is application-level history, not model memory, vector RAG, or cross-user authentication.

@@ -146,6 +146,20 @@ class UpgradeTests(unittest.TestCase):
                 ScientificClient(get=get).openalex("education")
             self.assertEqual(get.call_args.kwargs["params"]["api_key"],"fixture-openalex")
 
+    def test_openalex_auth_diagnostics_are_boolean_and_never_contain_key(self):
+        for present,use_keys in [(True,True),(False,True),(True,False)]:
+            with self.subTest(present=present,use_keys=use_keys):
+                get = Mock(return_value=response(openalex_data()))
+                trace = TraceWriter(kind="offline_test",path=self.work / (uuid4().hex + ".jsonl"))
+                trace.emit("run_started",mode="scientific")
+                context = ScientificResearchContext(client=ScientificClient(get=get,use_keys=use_keys),trace=trace)
+                with patch.dict(os.environ,{"OPENALEX_API_KEY":"private-auth-fixture" if present else ""}):
+                    context.search_openalex("education")
+                event = next(e for e in read_trace(trace.path) if e["event"]=="provider_checked")
+                self.assertIs(event["data"]["authentication_configured"],present and use_keys)
+                self.assertEqual("api_key" in get.call_args.kwargs["params"],present and use_keys)
+                self.assertNotIn("private-auth-fixture",trace.path.read_text(encoding="utf-8"))
+
     def test_invalid_paper_finder_schema_stops_before_execution(self):
         normal = finder_post([ROW])
         def send(url, **kwargs):
@@ -194,21 +208,20 @@ class UpgradeTests(unittest.TestCase):
 
     def test_scripted_agent_priority_recovery_and_supplement(self):
         orders = [
-            ["search_paper_finder"],
-            ["search_paper_finder","search_asta"],
-            ["search_paper_finder","search_asta","search_openalex"],
-            ["search_paper_finder","search_asta","search_openalex","search_arxiv"],
-            ["search_paper_finder","search_asta","search_openalex","search_arxiv","search_semantic_scholar"],
+            ["search_openalex"],
+            ["search_openalex","search_arxiv"],
+            ["search_openalex","search_arxiv","search_paper_finder"],
+            ["search_openalex","search_arxiv","search_paper_finder","search_semantic_scholar"],
         ]
         for order in orders:
             with self.subTest(order=order):
                 context = ScientificResearchContext()
+                context.asta_backend = Mock(side_effect=AssertionError("Asta must remain inactive"))
                 context.trace = TraceWriter(kind="offline_test", path=self.work / (uuid4().hex + ".jsonl"))
                 context.trace.emit("run_started", mode="scientific")
                 for name in orders[-1]:
                     backend = Mock(return_value=[paper(1),paper(2)]) if name == order[-1] else Mock(side_effect=ResearchAPIError("rate_limited"))
                     if name == "search_paper_finder": context.paper_finder_backend = backend
-                    elif name == "search_asta": context.asta_backend = backend
                     else: setattr(context.client,name.removeprefix("search_"),backend)
                 messages = [baseline.tool_call(name,{"query":"retrieval education"}) for name in order]
                 messages += [baseline.final_message([paper(1).url,paper(2).url], "Fixture findings [1, 2].")]
@@ -218,27 +231,62 @@ class UpgradeTests(unittest.TestCase):
                     outcome = run_research("ما أثر RAG في التعليم؟",model,context)
                 self.assertIsNotNone(outcome.response, outcome.reason)
                 self.assertEqual(context.calls,order)
+                context.asta_backend.assert_not_called()
                 events = read_trace(context.trace.path)
                 self.assertEqual([e["data"]["tool"] for e in events if e["event"] == "tool_started"], order)
                 prompt = self.requests[-1]["messages"][0]["content"]
-                self.assertIn("search_paper_finder FIRST",prompt)
+                self.assertIn("search_openalex FIRST",prompt)
+                self.assertIn("search_arxiv as the complementary source and first fallback",prompt)
+                self.assertIn("search_paper_finder with 2-200 character academic keywords",prompt)
                 self.assertIn("search_semantic_scholar LAST",prompt)
-        context = ScientificResearchContext(paper_finder_backend=lambda q:[paper()], asta_backend=lambda q:[paper(2)])
-        context.search_paper_finder("education")
-        context.search_asta("education")
-        self.assertEqual(len(context.sources),2)
+                self.assertNotIn("search_asta",prompt)
+
+    def test_arxiv_supplements_empty_or_successful_but_insufficient_openalex(self):
+        for initial_papers in [[], [paper(1)]]:
+            with self.subTest(initial_papers=len(initial_papers)):
+                asta = Mock(side_effect=AssertionError("Asta must remain inactive"))
+                context = ScientificResearchContext(asta_backend=asta)
+                context.client.openalex = Mock(return_value=initial_papers)
+                context.client.arxiv = Mock(return_value=[paper(2),paper(3)])
+                model,session = self.model([
+                    baseline.tool_call("search_openalex", {"query":"retrieval education"}),
+                    baseline.tool_call("search_arxiv", {"query":"retrieval education"}),
+                    baseline.final_message([paper(2).url,paper(3).url], "Fixture findings [1, 2].")])
+                session.mode = "scientific"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    outcome = run_research("Research education",model,context)
+                self.assertIsNotNone(outcome.response,outcome.reason)
+                self.assertEqual(context.calls,["search_openalex","search_arxiv"])
+                self.assertEqual(len(context.sources),len(initial_papers)+2)
+                asta.assert_not_called()
+
+    def test_asta_is_not_advertised_or_allowed_even_with_key_configured(self):
+        from budget import BudgetStop
+        from langchain_core.tools import StructuredTool
+        context = ScientificResearchContext(asta_backend=Mock())
+        with patch.dict(os.environ,{"ASTA_TOOL_KEY":"offline-fixture-only"}):
+            self.assertEqual([t.name for t in build_tools(context)],
+                ["search_openalex","search_arxiv","search_paper_finder","search_semantic_scholar","save_report_to_disk"])
+            model,session = self.model([])
+            session.mode = "scientific"
+            with self.assertRaises(BudgetStop):
+                model.bind_tools([StructuredTool.from_function(context.search_asta)]).invoke("fixture")
+            self.assertEqual(session.calls,0)
+            self.assertEqual(self.requests,[])
+            context.asta_backend.assert_not_called()
 
     def test_all_providers_fail_no_evidence(self):
         context = ScientificResearchContext(paper_finder_backend=Mock(side_effect=ResearchAPIError("rate_limited")),
             asta_backend=Mock(side_effect=ResearchAPIError("access_denied")),
             client=ScientificClient(get=Mock(return_value=response(status=403))))
-        order=["search_paper_finder","search_asta","search_openalex","search_arxiv","search_semantic_scholar"]
+        order=["search_openalex","search_arxiv","search_paper_finder","search_semantic_scholar"]
         model,session=self.model([baseline.tool_call(n) for n in order]+[baseline.final_message([],"No evidence")])
         session.mode="scientific"
         with contextlib.redirect_stdout(io.StringIO()):
             outcome=run_research("Research education",model,context)
         self.assertEqual(outcome.status,"no_evidence")
         self.assertIsNone(context.final_content)
+        context.asta_backend.assert_not_called()
 
 
 if __name__ == "__main__":

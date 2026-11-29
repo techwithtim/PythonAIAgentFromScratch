@@ -25,7 +25,7 @@ FIELDS = {
     "input_tokens", "output_tokens", "cached_input_tokens", "cost_nanos", "calls",
     "filename", "decision", "cache_hit", "public_requests", "bytes_received",
     "reserved_nanos", "source_index", "source_issue", "latency_ms", "usable_abstracts",
-    "suggest_supplement", "selected_source_ids",
+    "suggest_supplement", "selected_source_ids", "authentication_configured",
 }
 
 
