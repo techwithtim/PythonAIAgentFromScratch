@@ -22,7 +22,7 @@ class ResearchRequest:
         if self.mode not in MODE_LABELS:
             raise ValueError("اختر نمط بحث صالحًا.")
         if not isinstance(self.query, str) or not self.query.strip():
-            raise ValueError("اكتب سؤالًا أولًا لنجرّب الواجهة.")
+            raise ValueError("اكتب سؤالك أولًا.")
         if len(self.query) > 2000:
             raise ValueError("السؤال أطول من 2000 حرف. اختصره ثم حاول مجددًا.")
 

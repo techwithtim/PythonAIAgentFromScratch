@@ -264,8 +264,6 @@ def render():
     st.button("English" if language() == "ar" else t("العربية"), key="ui_language_toggle",
               on_click=toggle_language, help=t("Switch interface language / تبديل لغة الواجهة"))
     sidebar()
-    with st.sidebar:
-        st.toggle(t("وضع العرض التجريبي"), key="ui_demo_mode")
     st.markdown(t('<div class="topline"><span>مساحة عملك البحثية / معاينة الواجهة</span><span class="demo-badge">◌ وضع تجريبي · دون بحث فعلي</span></div>'), unsafe_allow_html=True)
     if st.session_state.ui_page == PAGES[0]:
         research_page()

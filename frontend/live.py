@@ -33,11 +33,18 @@ def initialize():
 
 def open_history(task_id):
     try:
-        st.session_state.live_active = gateway().open_history(task_id)
+        if gateway().cloud_mode:
+            st.session_state.live_active = gateway().results[task_id][0]
+        else:
+            st.session_state.live_active = gateway().open_history(task_id)
         st.session_state.live_error = None
         st.session_state.live_page = "workspace"
-    except backend.GatewayError as error:
-        st.session_state.live_error = error.message
+    except (backend.GatewayError, KeyError):
+        st.session_state.live_error = "تعذّر فتح البحث السابق. حاول مرة أخرى."
+
+
+def navigate(page):
+    st.session_state.live_page = page
 
 
 def example(mode):
@@ -48,15 +55,22 @@ def example(mode):
 
 def history_items(query="", *, prefix="recent"):
     try:
-        records = gateway().history(query, limit=5)
+        if gateway().cloud_mode:
+            # Only this session's gateway results; never consult shared storage.
+            records = [result for result, _ in gateway().results.values()
+                       if query.casefold() in (result.request.query + " " + result.topic).casefold()]
+        else:
+            records = gateway().history(query, limit=5)
+        records = sorted(records, key=lambda record: record.created_at, reverse=True)[:5]
         if not records:
-            st.caption(t("لا توجد أبحاث سابقة مطابقة."))
+            st.caption(t("لا توجد أبحاث سابقة حتى الآن.") if not query else t("لا توجد أبحاث سابقة مطابقة."))
         for record in records:
-            st.button(record.topic[:70], key=f"{prefix}_{record.task_id}", width="stretch",
-                      on_click=open_history, args=(record.task_id,))
-            st.caption(f"{record.created_at} · {record.mode} · {record.status}")
-    except backend.GatewayError as error:
-        st.warning(t(error.message))
+            task_id = record.id if gateway().cloud_mode else record.task_id
+            question = record.request.query if gateway().cloud_mode else record.question
+            st.button(question[:100], key=f"{prefix}_{task_id}", width="stretch",
+                      help=question, on_click=open_history, args=(task_id,))
+    except backend.GatewayError:
+        st.warning(t("تعذّر عرض الأبحاث السابقة. حاول مرة أخرى."))
 
 
 def report_controls(result):
@@ -71,8 +85,8 @@ def report_controls(result):
                 saved = gateway().save_report(result.id, consent=confirmed)
                 if saved.get("status") != "saved":
                     st.error(t("تعذّر حفظ التقرير؛ تحقق من التقارير قبل إعادة المحاولة."))
-            except backend.GatewayError as error:
-                st.error(t(error.message))
+            except backend.GatewayError:
+                st.error(t("تعذّر حفظ التقرير؛ تحقق من التقارير قبل إعادة المحاولة."))
     with right:
         st.download_button(t("تنزيل التقرير TXT"), data=result.report.encode("utf-8"),
             file_name=f"research_{result.request.mode}_{result.id}.txt", mime="text/plain; charset=utf-8",
@@ -90,11 +104,11 @@ def result_view(result):
     st.caption(f"{result.created_at} · {result.id} · {t(MODE_LABELS[result.request.mode])}")
     st.write(result.request.query)
     if result.historical:
-        st.info(t("هذه لقطة تاريخية من SQLite؛ لم تُراجع مراجعها مجددًا ولم تُرسل للنموذج."))
+        st.info(t("هذه نتيجة بحث سابقة؛ لم يبدأ بحث جديد ولم تُراجع المراجع مجددًا."))
     if result.status == "degraded":
         st.warning(t("اكتمل البحث مع قيود: راجع نقص المصادر أو تعذّر الخدمات في الملخص."))
     if result.memory_status == "failed":
-        st.warning(t("النتيجة متحققة، لكن تعذّر حفظها في ذاكرة SQLite."))
+        st.warning(t("اكتمل البحث، لكن تعذّر حفظه في السجل. يمكنك تنزيل التقرير للاحتفاظ به."))
     if gateway().cloud_mode:
         st.caption(t("هذه النتيجة خاصة بالجلسة؛ نزّل التقرير للاحتفاظ به. لا تُحفظ في سجل أبحاث مشترك."))
     if not result.historical:
@@ -123,7 +137,7 @@ def result_view(result):
 
 
 def workspace():
-    st.markdown(t('<div class="hero"><div class="eyebrow">AI RESEARCH ASSISTANT</div><h1>ابدأ بسؤال.<br><span class="accent">رتّب رحلتك إلى المعرفة.</span></h1><p>مساحة واحدة لبحث الويب ومراجعة الأدبيات العلمية، مع ملخص واضح ومراجع يسهل الرجوع إليها.</p></div>'), unsafe_allow_html=True)
+    st.markdown(t('<div class="hero"><div class="eyebrow">AI RESEARCH ASSISTANT</div><h1>ابدأ بسؤال.<br><span class="accent">رتّب رحلتك إلى المعرفة.</span></h1><p>مساحة واحدة للبحث في الويب ومراجعة الأدبيات العلمية، مع ملخص واضح ومراجع يسهل الرجوع إليها.</p></div>'), unsafe_allow_html=True)
     with st.container(border=True, key="research_input"):
         st.radio(t("نمط البحث"), ("web", "scientific"), key="live_mode", horizontal=True,
                  format_func=lambda value, locale=language(): translate(MODE_LABELS[value], locale))
@@ -135,9 +149,11 @@ def workspace():
         repeat_key = "live_repeat_" + st.session_state.get("live_request_id", "new")
         repeat_consent = st.checkbox(t("أطلب إعادة بحث السؤال نفسه مع احتمال تكلفة جديدة"), key=repeat_key) if repeated else False
         submitted = st.button(t("ابدأ البحث"), key="start_research", type="primary", width="stretch",
-                              disabled=st.session_state.live_busy or not gateway().research_enabled)
-    if not gateway().configured:
-        st.info(t("OPENAI_API_KEY غير مهيّأ في بيئة العملية. لم يُرسل طلب."))
+                              disabled=st.session_state.live_busy or not gateway().research_enabled
+                              or not st.session_state.live_budget_available)
+        st.caption(t("اختر النمط واكتب سؤالك. لن يبدأ البحث حتى تضغط زر البدء."))
+    if not gateway().research_enabled or not st.session_state.live_budget_available:
+        st.warning(t("البحث غير متاح حاليًا. يرجى المحاولة لاحقًا."))
     if submitted:
         if repeated and not repeat_consent:
             st.warning(t("هذه المحاولة موجودة في الجلسة؛ لإعادة البحث وافق صراحةً على التكلفة الجديدة."))
@@ -159,21 +175,19 @@ def workspace():
                         raise
                     status.update(label=t("اكتمل التحقق من النتيجة"), state="complete", expanded=False)
                 st.session_state.live_active = result
-            except (ValueError, backend.GatewayError) as error:
+            except ValueError as error:
                 st.session_state.live_error = str(error)
+            except backend.GatewayError:
+                st.session_state.live_error = "تعذّر إكمال البحث. حاول لاحقًا أو عدّل سؤالك."
             finally:
                 st.session_state.live_busy = False
             # Refresh history and spending after the attempt, without resubmission.
             st.rerun()
     if st.session_state.live_error:
         st.error(t(st.session_state.live_error))
-        if gateway().last_usage:
-            st.caption(t("قد تُحسب تكلفة للمحاولة الفاشلة؛ راجع رصيد الميزانية قبل إعادة البحث."))
     if st.session_state.live_active is not None:
         with st.container(border=True):
             result_view(st.session_state.live_active)
-    elif not st.session_state.live_error:
-        st.info(t("اختر النمط واكتب سؤالك. لن يبدأ بحث حتى تضغط زر البدء."))
 
 
 def render():
@@ -187,52 +201,45 @@ def render():
     st.button("English" if language() == "ar" else "العربية", key="ui_language_toggle", on_click=toggle_language)
     try:
         gateway()
-    except backend.GatewayError as error:
-        st.error(t(error.message))
+    except backend.GatewayError:
+        st.error(t("البحث غير متاح حاليًا. يرجى المحاولة لاحقًا."))
         return
-    if gateway().cloud_mode:
-        presence = deployment_policy.cloud_configuration_status()
-        st.caption("Budget configuration · " + " · ".join(
-            f"{name}: {'OK' if present else 'MISSING'}" for name, present in presence.items()))
-        if gateway().cloud_budget_enabled:
-            st.info(t("البحث السحابي متصل بسجل ميزانية دائم. لا يبدأ أي طلب دون تسجيل حجز مالي ناجح."))
-            st.caption(t("التاريخ الخاص غير متاح على السحابة؛ النتائج خاصة بالجلسة وملفات التقارير على الخادم مؤقتة."))
-        else:
-            st.warning(t("وضع السحابة الآمن: البحث المدفوع والتاريخ الخاص مغلقان حتى تتوفر ميزانية دائمة وصلاحيات وصول مناسبة."))
-            st.caption(t("SQLite وملفات runtime مؤقتة على الاستضافة؛ لا نعتمد عليها لحماية الإنفاق بعد إعادة التشغيل."))
-        st.caption(t("إعداد OpenAI متاح على الخادم.") if gateway().configured else t("OPENAI_API_KEY غير مهيّأ في بيئة العملية. لم يُرسل طلب."))
-        if deployment_policy.cloud_probe_enabled():
-            try:
-                probe = deployment_policy.free_exa_probe()
-                st.caption(f"Exa MCP: {probe['status']} · {probe['result_count']} · OpenAI requests: 0")
-                if probe.get("error_code"):
-                    st.caption(f"Exa MCP check: {probe['error_code']}")
-            except Exception:
-                st.caption(t("تعذّر فحص اتصال MCP المجاني؛ لم يُشغّل النموذج."))
+    if gateway().cloud_mode and deployment_policy.cloud_probe_enabled():
+        try:
+            deployment_policy.free_exa_probe()
+        except Exception:
+            pass  # Optional diagnostic only; research has its own provider recovery.
+    try:
+        gateway().budget_status()
+        st.session_state.live_budget_available = True
+    except backend.GatewayError:
+        st.session_state.live_budget_available = False
     with st.sidebar:
         st.markdown(t('<div class="brand"><div class="brand-mark">◈</div><div><strong>المساعد البحثي</strong><small>RESEARCH STUDIO</small></div></div>'), unsafe_allow_html=True)
-        st.radio(t("التنقل"), tuple(PAGES), key="live_page",
-                 format_func=lambda value, locale=language(): translate(PAGES[value], locale))
-        st.toggle(t("وضع العرض التجريبي"), key="ui_demo_mode")
+        st.caption(t("التنقل"))
+        with st.container(key="live_navigation"):
+            icons = {"workspace": ":material/search:", "history": ":material/history:",
+                     "reports": ":material/description:", "about": ":material/info:"}
+            for page, label in PAGES.items():
+                st.button(t(label), key="live_nav_" + page, icon=icons[page], width="stretch",
+                          type="primary" if st.session_state.live_page == page else "secondary",
+                          on_click=navigate, args=(page,))
+        st.divider()
+        st.markdown(f'<h3 class="sidebar-heading">{t("جرّب المساعد البحثي")}</h3>', unsafe_allow_html=True)
+        st.caption(t("اختر أحد الأسئلة المقترحة لتجربة إمكانات المساعد."))
+        st.caption(t("البحث في الويب"))
         st.button(t("MCP وربط الأدوات"), on_click=example, args=("web",), key="live_example_web", width="stretch")
+        st.caption(t("البحث العلمي"))
         st.button(t("RAG في التعليم"), on_click=example, args=("scientific",), key="live_example_science", width="stretch")
         st.divider()
-        st.caption(t("أحدث الأبحاث المحلية"))
+        st.markdown(f'<h3 class="sidebar-heading">{t("أحدث الأبحاث المحلية")}</h3>', unsafe_allow_html=True)
         history_items()
-        st.caption(t("استخدام محلي لمشغّل واحد. لا يوجد تسجيل دخول أو عزل آمن متعدد المستخدمين."))
-    try:
-        budget = gateway().budget_status()
-        st.caption(f"{t('الإنفاق المحسوب لليوم')}: \\${budget['day_nanos']/1e9:.6f} / \\$0.30 · "
-                   f"{t('إجمالي المشروع')}: \\${budget['project_nanos']/1e9:.6f} / \\$5 · "
-                   f"{t('حجوزات غير مسوّاة')}: \\${budget['reserved_nanos']/1e9:.6f}")
-    except backend.GatewayError as error:
-        st.warning(t(error.message))
     page = st.session_state.live_page
     if page == "workspace":
         workspace()
     elif page == "history":
         st.header(t("الأبحاث السابقة"))
-        st.caption(t("عرض SQLite فقط؛ لا اتصال بالنموذج ولا إعادة تحقق من الروابط التاريخية."))
+        st.caption(t("استعرض أبحاثك السابقة دون بدء بحث جديد."))
         query = st.text_input(t("ابحث بعنوان البحث أو السؤال"), key="live_history_search")
         history_items(query, prefix="search")
     elif page == "reports":
@@ -245,6 +252,5 @@ def render():
             st.info(t("افتح بحثًا سابقًا أو أكمل بحثًا جديدًا لمعاينة تقريره وتنزيله."))
     else:
         st.header(t("عن التطبيق"))
-        st.write(t("هذه واجهة محلية متصلة بمحرك CLI نفسه وMCP وSQLite. البحث وحده قد يستهلك API؛ الاستعراض والحفظ والتنزيل لا يشغّلان النموذج."))
-        st.write(t("حدود الإنفاق: $0.03 للمهمة، $0.30 لليوم، $5 للمشروع، و10 استدعاءات نموذج. لا تُرسل الذاكرة السابقة للنموذج."))
-        st.write(t("لا تُحمّل الواجهة ملفات .env. جهّز متغيرات العملية قبل تشغيل Streamlit، ولا تدخل المفاتيح في واجهة البحث."))
+        st.write(t("ابحث في الويب أو راجع الأدبيات العلمية، واحصل على ملخص موثق بالمراجع. يمكنك استعراض النتائج وتنزيل التقارير دون بدء بحث جديد."))
+        st.write(t("لا يبدأ البحث إلا بطلبك، ويتطلب حفظ التقرير موافقتك. في النسخة السحابية، يبقى سجل أبحاثك ضمن جلستك الحالية."))

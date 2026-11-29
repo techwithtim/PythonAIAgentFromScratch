@@ -29,6 +29,15 @@ html, body, p, label, textarea, input, button { font-family: 'Segoe UI', Tahoma,
 .brand strong { font-size: 1.28rem; display: block; letter-spacing: -.5px; }
 .brand small { display: block; font-size: .64rem; letter-spacing: 2px; margin-top: 2px; direction: ltr; }
 .sidebar-label { font-size: .7rem; color: #9ab9be; letter-spacing: .8px; margin: .7rem 0; }
+[data-testid="stSidebar"] .sidebar-heading { font-size: 1.03rem; font-weight: 700; line-height: 1.6; padding: 0; margin: .25rem 0; color: #edf5f5; }
+.st-key-live_navigation { gap: .35rem; }
+[data-testid="stSidebar"] .st-key-live_navigation button {
+ width: 100%; justify-content: flex-start; text-align: start; border: 1px solid transparent;
+ background: transparent; padding: .7rem .8rem; transition: background-color .15s ease;
+}
+[data-testid="stSidebar"] .st-key-live_navigation button:hover { background: #1b4046; border-color: transparent; }
+[data-testid="stSidebar"] .st-key-live_navigation button[kind="primary"] { background: #226261; color: #fff; }
+[data-testid="stSidebar"] .st-key-live_navigation button[kind="primary"]:hover { background: #2a706b; }
 .sidebar-note { border-top: 1px solid #355056; padding-top: 1.2rem; margin-top: 1.6rem; font-size: .78rem; line-height: 1.9; color: #b5cbce; }
 .topline { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: .1rem 0 2.1rem; color: var(--muted); font-size: .8rem; }
 .demo-badge { background: #fff8e8; border: 1px solid #f1dfb4; color: #846323; border-radius: 20px; padding: .35rem .8rem; white-space: nowrap; font-size: .73rem; }

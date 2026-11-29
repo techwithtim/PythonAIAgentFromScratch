@@ -162,6 +162,25 @@ EN.update({
 })
 
 
+EN.update({
+    "مساحة واحدة للبحث في الويب ومراجعة الأدبيات العلمية، مع ملخص واضح ومراجع يسهل الرجوع إليها.": "One workspace for web research and scientific literature reviews, with a clear summary and references you can easily revisit.",
+    "اختر النمط واكتب سؤالك. لن يبدأ البحث حتى تضغط زر البدء.": "Choose a mode and enter your question. Research starts only when you press Start research.",
+    "جرّب المساعد البحثي": "Try the research assistant",
+    "اختر أحد الأسئلة المقترحة لتجربة إمكانات المساعد.": "Choose a suggested question to explore what the assistant can do.",
+    "لا توجد أبحاث سابقة حتى الآن.": "No previous research yet.",
+    "البحث غير متاح حاليًا. يرجى المحاولة لاحقًا.": "Research is currently unavailable. Please try again later.",
+    "تعذّر إكمال البحث. حاول لاحقًا أو عدّل سؤالك.": "Research could not be completed. Try again later or adjust your question.",
+    "تعذّر فتح البحث السابق. حاول مرة أخرى.": "The previous research could not be opened. Please try again.",
+    "تعذّر عرض الأبحاث السابقة. حاول مرة أخرى.": "Previous research could not be displayed. Please try again.",
+    "هذه نتيجة بحث سابقة؛ لم يبدأ بحث جديد ولم تُراجع المراجع مجددًا.": "This is a previous result. No new research was started and references have not been rechecked.",
+    "اكتمل البحث، لكن تعذّر حفظه في السجل. يمكنك تنزيل التقرير للاحتفاظ به.": "Research is complete, but could not be saved to history. Download the report to keep it.",
+    "استعرض أبحاثك السابقة دون بدء بحث جديد.": "Browse your previous research without starting a new search.",
+    "ابحث في الويب أو راجع الأدبيات العلمية، واحصل على ملخص موثق بالمراجع. يمكنك استعراض النتائج وتنزيل التقارير دون بدء بحث جديد.": "Search the web or review scientific literature for a summary supported by references. Browse results and download reports without starting new research.",
+    "لا يبدأ البحث إلا بطلبك، ويتطلب حفظ التقرير موافقتك. في النسخة السحابية، يبقى سجل أبحاثك ضمن جلستك الحالية.": "Research starts only at your request, and saving a report requires your consent. In the cloud version, your research history stays within your current session.",
+    "اكتب سؤالك أولًا.": "Enter a question first.",
+})
+
+
 def translate(text: str, language: str = "ar") -> str:
     """Translate owned UI copy, including fixed HTML fragments. Not user data."""
     if language != "en":

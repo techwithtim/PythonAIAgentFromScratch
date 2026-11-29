@@ -73,6 +73,9 @@ class CloudDeploymentTests(unittest.TestCase):
                                     default_timeout=20).run()
             self.assertFalse(app.exception)
             self.assertTrue(app.button(key="start_research").disabled)
+            visible = " ".join(item.value for group in (app.caption, app.info, app.warning, app.markdown) for item in group)
+            for diagnostic in ("Budget configuration", "Supabase", "OPENAI_API_KEY", "Exa MCP:", "حجوزات غير مسوّاة", "استخدام محلي لمشغّل واحد"):
+                self.assertNotIn(diagnostic, visible)
             app.radio(key="live_mode").set_value("scientific").run()
             self.assertTrue(any("الملخصات" in item.value for item in app.caption))
             app.button(key="ui_language_toggle").click().run()
