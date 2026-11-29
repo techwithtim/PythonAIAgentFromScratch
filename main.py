@@ -76,7 +76,7 @@ class SafeConsoleCallback(StdOutCallbackHandler):
         pass
 
     def on_agent_action(self, action: Any, **kwargs: Any) -> None:
-        if action.tool in {"exa_search", "search_asta", "duckduckgo_search", "wikipedia_lookup", "save_report_to_disk",
+        if action.tool in {"exa_search", "search_paper_finder", "search_asta", "duckduckgo_search", "wikipedia_lookup", "save_report_to_disk",
                            "search_semantic_scholar", "search_openalex", "search_arxiv"}:
             LOGGER.info("Tool requested: %s", action.tool)
 
@@ -166,7 +166,8 @@ def validate_response(value: Any, context: WebResearchContext) -> ResearchRespon
     if len(sources) < 2:
         summary += "\n\nتنبيه: لم تستند هذه النتيجة إلى مصدرين مختلفين؛ المصادر المستخدمة محدودة."
     if context.errors:
-        summary += "\n\nتعذّر بعض البحث: " + "، ".join(dict.fromkeys(context.errors))
+        summary += ("\n\nتنبيه: تعذّر الوصول إلى بعض المصادر أو كانت بياناتها ناقصة؛ استندت الإجابة إلى الأدلة المتاحة فقط."
+                    if context.mode == "scientific" else "\n\nتعذّر بعض البحث: " + "، ".join(dict.fromkeys(context.errors)))
     if context.mode == "scientific":
         summary += "\n\nحدود النتيجة: تستند إلى الملخصات المتاحة، ولم تُقرأ الأوراق الكاملة."
     try:
@@ -182,8 +183,14 @@ def build_executor(model: Any, context: WebResearchContext) -> AgentExecutor:
     """Preserve the tutorial prompt/tool-calling-agent/executor structure."""
     parser = PydanticOutputParser(pydantic_object=ResearchResponse)
     mode_instructions = ("""You are a Scientific Research assistant. Use only academic tools for evidence.
-Start with a relevant database; expand only when needed. Do not search all three
-automatically. Scientific tool results contain titles, authors, years and available
+Always attempt search_paper_finder FIRST, using concise English academic keywords (2-200 chars).
+Successful retrieval is not sufficient evidence. Assess direct support for the user's specific
+question, usable abstracts, independent papers, aspect coverage, diversity and limitations.
+Use search_asta as a complementary source when Paper Finder fails or is insufficient,
+including partial success. If still insufficient, try search_openalex, then search_arxiv
+(especially AI/CS preprints), and search_semantic_scholar LAST. Never call all providers
+unnecessarily; stop when evidence supports a suitably limited answer. You may reformulate
+queries. Do not retry unavailable providers with unchanged configuration. Scientific tool results contain titles, authors, years and available
 abstracts. Synthesize only available abstracts. Never infer findings from a title
 alone. Never claim full-paper review or confirmed peer review without metadata.
 Use numbered citations [1], [2] corresponding exactly to the order of distinct
@@ -193,8 +200,13 @@ IDs exactly into sources (for example ["P2", "P1"]); the application resolves th
 to retrieved URLs. Citation [1] refers to the FIRST item in your sources array,
 not the digit in P2. Never cite evidence_available=false or a null source_id.
 If using a URL instead, copy it exactly, including its version. Do not invent URLs.
-If semantic_scholar fails, its Asta/OpenAlex fallback may already contain
-results; use them. Distinguish preprints, missing/truncated abstracts and uncertainty.
+Use evidence_assessment and recommended_source_ids to select the best cumulative evidence
+before synthesis, not just the first results. These local lexical hints do not establish
+scientific validity or multilingual semantic relevance. Aim for around three directly relevant
+independent abstracts, not an absolute minimum: two strong papers may suffice and five weak
+ones may not. Prefer English academic queries for English abstracts even for Arabic questions.
+Do not claim that absent keyword overlap proves irrelevance. Distinguish preprints,
+missing/truncated abstracts and uncertainty. Paper Finder details may contain only 600 characters.
 """ if context.mode == "scientific" else """You are a Web Research assistant.
 Use exa_search first when available; duckduckgo_search is its temporary fallback.
 Use wikipedia_lookup for supporting context. Search before answering. Do not claim to
@@ -227,6 +239,8 @@ def run_research(query: str, model: Any, context: WebResearchContext | None = No
                  memory: ResearchMemory | None = None, task_id: str | None = None) -> ResearchOutcome:
     """Run one task; never print raw exceptions or invalid model output."""
     context = context or WebResearchContext()
+    if context.mode == "scientific":
+        context.research_query = query
     if not query.strip() or len(query) > 2000:
         return ResearchOutcome(None, "أدخل سؤالًا بين 1 و2000 حرف.", context, "invalid_input")
     task_id = task_id or getattr(context.trace, "task_id", None) or uuid4().hex
@@ -274,10 +288,13 @@ def run_research(query: str, model: Any, context: WebResearchContext | None = No
                            error_code=error.code, source_count=len(context.sources),
                            source_index=error.source_index, source_issue=error.source_issue)
         reason = f"{error} [validation:{error.code}] لم تُحفظ نتيجة غير متحققة."
-        if error.source_index is not None:
+        if context.mode == "scientific":
+            reason = f"{error} لم تُحفظ نتيجة غير متحققة."
+        if error.source_index is not None and context.mode != "scientific":
             reason += f" موضع المصدر: {error.source_index}؛ السبب: {error.source_issue}."
         if status == "no_evidence" and context.errors:
-            reason += "\nتعذّر بعض البحث: " + "، ".join(dict.fromkeys(context.errors))
+            reason += ("\nلم توفر المصادر التي جُرّبت ملخصات علمية صالحة؛ لا يعني ذلك عدم وجود دراسات."
+                       if context.mode == "scientific" else "\nتعذّر بعض البحث: " + "، ".join(dict.fromkeys(context.errors)))
         return ResearchOutcome(None, reason, context, status)
     except Exception as error:
         LOGGER.warning("Research stopped (%s)", type(error).__name__)
@@ -388,8 +405,6 @@ def _main(argv: list[str] | None = None) -> int:
             return 2
         context = (ScientificResearchContext(trace=trace) if args.mode == "scientific"
                    else WebResearchContext(trace=trace, use_exa=args.web_provider == "exa"))
-        if args.mode == "scientific" and not context.asta_available:
-            print("Asta غير مفعّل: ASTA_TOOL_KEY غير مُعدّ؛ تبقى المصادر العلمية الثلاثة متاحة.")
         if args.save:
             context.validate_filename(args.save)
         try:

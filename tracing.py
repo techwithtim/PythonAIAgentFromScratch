@@ -16,7 +16,7 @@ EVENTS = {
     "run_started", "run_finished", "research_finished", "model_reserved", "model_usage",
     "model_error", "budget_blocked", "tool_started", "tool_result", "tool_error",
     "tool_cache_hit", "recovery_started", "save_requested", "save_decision", "save_result",
-    "mcp_connected", "mcp_usage",
+    "mcp_connected", "mcp_usage", "tool_retry", "evidence_assessed", "provider_checked",
     "memory_loaded", "memory_saved", "memory_error",
 }
 FIELDS = {
@@ -24,7 +24,8 @@ FIELDS = {
     "sources", "reservation_id", "input_bound", "max_output_tokens", "estimated_nanos",
     "input_tokens", "output_tokens", "cached_input_tokens", "cost_nanos", "calls",
     "filename", "decision", "cache_hit", "public_requests", "bytes_received",
-    "reserved_nanos", "source_index", "source_issue",
+    "reserved_nanos", "source_index", "source_issue", "latency_ms", "usable_abstracts",
+    "suggest_supplement", "selected_source_ids",
 }
 
 

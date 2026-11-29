@@ -171,10 +171,8 @@ class WebResearchContext:
 
 def build_tools(context: WebResearchContext) -> list[StructuredTool]:
     if context.mode == "scientific":
-        functions = (context.search_semantic_scholar, context.search_openalex, context.search_arxiv,
-                     context.save_report_to_disk)
-        if context.asta_available:
-            functions = (context.search_asta, *functions)
+        functions = (context.search_paper_finder, context.search_asta, context.search_openalex,
+                     context.search_arxiv, context.search_semantic_scholar, context.save_report_to_disk)
     elif context.mode == "web":
         functions = (context.duckduckgo_search, context.wikipedia_lookup, context.save_report_to_disk)
         if context.use_exa:

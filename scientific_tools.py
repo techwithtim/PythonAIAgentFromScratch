@@ -1,4 +1,4 @@
-"""Three approved academic APIs; abstracts/metadata only, no PDF ingestion."""
+"""Academic MCP and REST adapters; abstracts/metadata only, no PDF ingestion."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import time
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Callable
@@ -15,9 +16,11 @@ import requests
 from research_models import PaperRecord, academic_reference, make_paper, reconstruct_abstract, same_paper
 from safety import clean_text, safe_url
 from tools import WebResearchContext
-from mcp_client import MCPError
+from mcp_client import MCPError, bounded_retry_delay
+from scientific_evidence import assess_scientific_evidence, rank_scientific_papers
 
 MAX_RESPONSE_BYTES = 1_000_000
+MAX_CANDIDATES = 75  # At most 15 unique lookups x 5 records; keep all exposed IDs.
 _ARXIV_LOCK = threading.Lock()
 _ARXIV_LAST_REQUEST = 0.0
 
@@ -55,18 +58,15 @@ class ScientificClient:
                         _ARXIV_LAST_REQUEST = time.monotonic()
                 self.requests += 1
                 response = self.get(url, params=params, headers=headers, timeout=(5, 12), stream=True, allow_redirects=False)
+                delay = bounded_retry_delay(response)
+                if attempt + 1 < self.max_attempts and delay is not None:
+                    self.sleep(delay)
+                    continue
                 if response.status_code == 429:
                     raise ResearchAPIError("rate_limited")
                 if response.status_code in {401, 403}:
                     raise ResearchAPIError("access_denied")
                 if response.status_code >= 500:
-                    if attempt + 1 < self.max_attempts:
-                        try:
-                            delay = min(2.0, max(0.5, float(response.headers.get("Retry-After", "0.5"))))
-                        except ValueError:
-                            delay = 0.5
-                        self.sleep(delay)
-                        continue
                     raise ResearchAPIError("service_unavailable")
                 if not 200 <= response.status_code < 300:
                     raise ResearchAPIError("http_error")
@@ -84,6 +84,9 @@ class ScientificClient:
                     continue
                 raise ResearchAPIError("timeout") from None
             except requests.RequestException:
+                if attempt + 1 < self.max_attempts:
+                    self.sleep(0.5)
+                    continue
                 raise ResearchAPIError("connection_failed") from None
             finally:
                 if response is not None:
@@ -124,7 +127,7 @@ class ScientificClient:
         return papers
 
     def openalex(self, query: str) -> list[PaperRecord]:
-        params = {"search": query, "per-page": 5,
+        params = {"search": query, "per-page": 5, "sort": "relevance_score:desc",
                   "select": "id,title,authorships,publication_year,abstract_inverted_index,doi,primary_location,type"}
         if self.use_keys and os.environ.get("OPENALEX_API_KEY"):
             params["api_key"] = os.environ["OPENALEX_API_KEY"]
@@ -144,7 +147,8 @@ class ScientificClient:
 
     def arxiv(self, query: str) -> list[PaperRecord]:
         content = self._fetch("https://export.arxiv.org/api/query", {
-            "search_query": "all:" + query, "start": 0, "max_results": 5,
+            "search_query": arxiv_query(query), "start": 0, "max_results": 5,
+            "sortBy": "relevance", "sortOrder": "descending",
         }, arxiv=True)
         if b"<!DOCTYPE" in content.upper() or b"<!ENTITY" in content.upper():
             raise ResearchAPIError("unsafe_xml")
@@ -179,6 +183,10 @@ class ScientificResearchContext(WebResearchContext):
     source_ids: dict[str, str] = field(default_factory=dict)
     scientific_cache: dict[tuple[str, str], dict] = field(default_factory=dict)
     asta_backend: Callable | None = None
+    paper_finder_backend: Callable | None = None
+    research_query: str = ""
+    search_terms: list[str] = field(default_factory=list)
+    blocked_providers: dict[str, str] = field(default_factory=dict)
 
     def resolve_source(self, value: str) -> str | None:
         """Resolve only retrieved evidence, stable IDs or unambiguous scholarly identities."""
@@ -216,7 +224,7 @@ class ScientificResearchContext(WebResearchContext):
         return self.asta_backend is not None or self.mcp.asta_available
 
     def search_asta(self, query: str) -> dict:
-        """Search Ai2 Asta MCP for metadata and abstracts only, never body snippets."""
+        """Complement Paper Finder only if evidence is insufficient or it failed; anonymous access supported."""
         self.mcp.trace = self.trace
 
         def backend(value):
@@ -227,6 +235,23 @@ class ScientificResearchContext(WebResearchContext):
 
         return self._scientific_lookup("search_asta", query, backend)
 
+    def search_paper_finder(self, query: str) -> dict:
+        """Always try FIRST. Use English academic keywords (2–200 chars); fetch available abstracts, not PDFs."""
+        self.mcp.trace = self.trace
+        def backend(value):
+            before = len(self.mcp.diagnostics)
+            try:
+                return (self.paper_finder_backend or self.mcp.paper_finder_search)(value)
+            except MCPError as error:
+                raise ResearchAPIError(error.code) from None
+            finally:
+                for code in self.mcp.diagnostics[before:]:
+                    self.errors.append("search_paper_finder: " + code)
+                    self.trace.emit("tool_error", tool="search_paper_finder", error_code=code)
+                    if code in {"access_denied", "rate_limited", "service_unavailable", "timeout", "connection_failed"}:
+                        self.blocked_providers["search_paper_finder"] = code
+        return self._scientific_lookup("search_paper_finder", query, backend)
+
     def _scientific_lookup(self, name: str, query: str, backend: Callable) -> dict:
         self.calls.append(name)
         self.trace.emit("tool_started", tool=name)
@@ -234,11 +259,19 @@ class ScientificResearchContext(WebResearchContext):
             self.trace.emit("tool_error", tool=name, error_code="invalid_query")
             return {"status": "error", "error_code": "invalid_query"}
         query = clean_text(query, 500)
+        if name in self.blocked_providers:
+            return {"status": "error", "error_code": self.blocked_providers[name],
+                    "message": "Provider unavailable for this task. Choose another scientific source."}
         key = (name, query.casefold().strip())
         if key in self.scientific_cache:
             self.trace.emit("tool_cache_hit", tool=name, cache_hit=True)
             return self.scientific_cache[key]
+        started = time.monotonic()
         try:
+            if len(self.scientific_cache) >= 15:
+                raise ResearchAPIError("scientific_search_limit")
+            if query not in self.search_terms and len(self.search_terms) < 10:
+                self.search_terms.append(query)
             records = backend(query)
             results = []
             for paper in records[:5]:
@@ -248,12 +281,16 @@ class ScientificResearchContext(WebResearchContext):
                     if not existing.abstract and paper.abstract:
                         existing.abstract = paper.abstract
                         existing.abstract_truncated = paper.abstract_truncated
+                    existing.provenance = list(dict.fromkeys(existing.provenance + paper.provenance + [existing.database, paper.database]))[:10]
                     selected = existing
-                elif len(self.papers) < 10:
+                elif len(self.papers) < MAX_CANDIDATES:
+                    if paper.url in self.papers:
+                        self.errors.append(name + ": conflicting_identity")
+                        continue
                     self.papers[paper.url] = paper
                     selected = paper
                 else:
-                    replace = next((url for url, item in self.papers.items() if not item.abstract), None)
+                    replace = next((url for url, item in self.papers.items() if not item.abstract and url not in self.source_ids.values()), None)
                     if not paper.abstract or replace is None:
                         continue
                     self.papers.pop(replace)
@@ -270,12 +307,28 @@ class ScientificResearchContext(WebResearchContext):
                         self.source_ids[source_id] = selected.url
                     evidence["source_id"] = source_id
                 results.append(evidence)
-            result = {"status": "ok" if results else "empty", "untrusted_data": True, "results": results}
+            # English agent-authored queries bridge Arabic questions to English abstracts.
+            ranking_query = " ".join(q for q in self.search_terms if re.search(r"[a-zA-Z]", q)) or self.research_query or query
+            ranked = rank_scientific_papers(list(self.papers.values()), ranking_query)
+            assessment = assess_scientific_evidence(ranked, ranking_query)
+            preferred = [next((sid for sid, url in self.source_ids.items() if url == p.url), None) for p in ranked if p.abstract][:8]
+            order = {p.url: i for i, p in enumerate(ranked)}
+            results.sort(key=lambda item: order.get(item["url"], 999))
+            result = {"status": "ok" if results else "empty", "untrusted_data": True, "results": results,
+                      "evidence_assessment": assessment, "recommended_source_ids": preferred}
+            result["selected_evidence"] = [dict(p.evidence(), source_id=next(sid for sid, url in self.source_ids.items() if url == p.url))
+                                           for p in ranked if p.abstract][:8]
+            self.trace.emit("evidence_assessed", tool=name, source_count=len(self.sources),
+                            usable_abstracts=assessment["usable_abstracts"],
+                            suggest_supplement=assessment["suggest_supplement"],
+                            selected_source_ids=preferred, latency_ms=round((time.monotonic()-started)*1000))
             if not results:
                 self.errors.append(name + ": لا نتائج متاحة")
             self.trace.emit("tool_result", tool=name, result_count=len(results), source_count=len(self.sources),
                             sources=list(self.sources), public_requests=self.client.requests, bytes_received=self.client.bytes_received)
         except ResearchAPIError as error:
+            if error.code in {"access_denied", "rate_limited", "service_unavailable", "timeout", "connection_failed"}:
+                self.blocked_providers[name] = error.code
             self.errors.append(name + ": " + error.code)
             self.trace.emit("tool_error", tool=name, error_code=error.code)
             result = {"status": "error", "error_code": error.code,
@@ -284,27 +337,31 @@ class ScientificResearchContext(WebResearchContext):
             self.errors.append(name + ": invalid_response")
             self.trace.emit("tool_error", tool=name, error_code="invalid_response")
             result = {"status": "error", "error_code": "invalid_response"}
+        self.trace.emit("provider_checked", tool=name, status=result["status"],
+                        error_code=result.get("error_code"), latency_ms=round((time.monotonic()-started)*1000),
+                        result_count=len(result.get("results", [])),
+                        usable_abstracts=sum(bool(r.get("abstract")) for r in result.get("results", [])))
         self.scientific_cache[key] = result
         return result
 
     def search_semantic_scholar(self, query: str) -> dict:
-        """On provider failure try configured Asta, then preserve OpenAlex recovery."""
-        result = self._scientific_lookup("search_semantic_scholar", query, self.client.semantic_scholar)
-        if result.get("error_code") in {"rate_limited", "timeout", "connection_failed", "service_unavailable", "access_denied"}:
-            if self.asta_available:
-                self.trace.emit("recovery_started", tool="search_asta", reason="semantic_scholar_unavailable")
-                asta = self.search_asta(query)
-                if asta.get("status") == "ok" and any(row.get("evidence_available") for row in asta["results"]):
-                    return {**result, "fallback": asta, "message": "Semantic Scholar unavailable; Asta abstracts retrieved."}
-            self.trace.emit("recovery_started", tool="search_openalex", reason="semantic_scholar_unavailable")
-            fallback = self.search_openalex(query)
-            return {**result, "fallback": fallback, "message": "Semantic Scholar unavailable; OpenAlex fallback attempted."}
-        return result
+        """LAST RESORT only after Paper Finder, complementary Asta, OpenAlex and arXiv cannot supply enough evidence."""
+        return self._scientific_lookup("search_semantic_scholar", query, self.client.semantic_scholar)
 
     def search_openalex(self, query: str) -> dict:
-        """Search OpenAlex metadata and available abstracts only."""
+        """Fallback after Paper Finder and Asta are insufficient. Relevance-ordered metadata and abstracts only."""
         return self._scientific_lookup("search_openalex", query, self.client.openalex)
 
     def search_arxiv(self, query: str) -> dict:
-        """Search arXiv abstracts/metadata only; never download papers or PDFs."""
+        """Late fallback after OpenAlex, especially AI/CS preprints. Use keywords or ti:/abs:/cat: field queries; no PDFs."""
         return self._scientific_lookup("search_arxiv", query, self.client.arxiv)
+
+
+def arxiv_query(query: str) -> str:
+    """Preserve agent field queries; otherwise search title/abstract keyword groups."""
+    if re.search(r"\b(?:ti|abs|cat|au|all|submittedDate):", query):
+        return query
+    words = [w for w in re.findall(r"[^\W_]+", query) if len(w) > 1 and w.casefold() not in {"what", "how", "does", "the", "in", "of", "for", "and", "papers", "research"}][:12]
+    if not words:
+        raise ResearchAPIError("invalid_query")
+    return " AND ".join(f"(ti:{word} OR abs:{word})" for word in words)

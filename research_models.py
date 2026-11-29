@@ -55,6 +55,8 @@ class PaperRecord(BaseModel):
     arxiv_id: str | None = None
     publication_type: str = "unknown"
     abstract_truncated: bool = False
+    provenance: list[str] = Field(default_factory=list, max_length=10)
+    retrieved_at: str | None = None
 
     @field_validator("url")
     @classmethod
@@ -70,7 +72,8 @@ class PaperRecord(BaseModel):
                 "abstract": text[:2200] or None, "abstract_truncated": self.abstract_truncated or len(text) > 2200,
                 "url": self.url, "doi": self.doi, "arxiv_id": self.arxiv_id,
                 "database": self.database, "publication_type": self.publication_type,
-                "evidence_available": bool(text)}
+                "evidence_available": bool(text), "provenance": self.provenance,
+                "retrieved_at": self.retrieved_at}
 
 
 def make_paper(**values) -> PaperRecord:

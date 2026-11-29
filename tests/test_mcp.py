@@ -194,14 +194,13 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(context.exa_search("")["error_code"], "invalid_query")
         fallback.assert_not_called()
 
-    def test_missing_asta_key_no_request_and_no_tool_exposure(self):
+    def test_missing_asta_key_uses_anonymous_requests_and_exposes_tool(self):
         with patch.dict(os.environ, {}, clear=True):
-            post = Mock()
+            post = transport({"structuredContent": {"result": [PAPER]}}, provider="asta")
             client = MCPClient(post=post)
-            with self.assertRaisesRegex(MCPError, "asta_key_missing"):
-                client.asta_search("education")
-            post.assert_not_called()
-            self.assertNotIn("search_asta", [tool.name for tool in build_tools(ScientificResearchContext(mcp=client))])
+            self.assertEqual(len(client.asta_search("education")), 1)
+            self.assertNotIn("x-api-key", post.call_args.kwargs["headers"])
+            self.assertIn("search_asta", [tool.name for tool in build_tools(ScientificResearchContext(mcp=client))])
 
     def test_asta_auth_sent_only_to_asta_and_abstracts_normalized(self):
         with patch.dict(os.environ, {"ASTA_TOOL_KEY": "offline-fixture-only"}):
@@ -249,6 +248,9 @@ class MCPTests(unittest.TestCase):
                 context = ScientificResearchContext(client=client, asta_backend=backend)
                 context.search_semantic_scholar("education")
                 context.search_semantic_scholar("education")
+                context.search_asta("education")
+                if not asta_ok:
+                    context.search_openalex("education")
                 backend.assert_called_once()
                 self.assertEqual(client.openalex.call_count, 0 if asta_ok else 1)
                 self.assertEqual(len(context.sources), 1)

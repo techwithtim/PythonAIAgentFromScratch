@@ -87,7 +87,8 @@ class ValidationTests(unittest.TestCase):
         outcome, session = self.execute([baseline.tool_call("search_openalex"),
                                          science.final_science(summary="PRIVATE_REJECTED_TEXT without citations")], context)
         self.assertEqual(outcome.status, "invalid_response")
-        self.assertIn("missing_numbered_citation", outcome.reason)
+        self.assertNotIn("missing_numbered_citation", outcome.reason)
+        self.assertIn("استشهادات مرقمة", outcome.reason)
         self.assertIsNone(context.final_content)
         self.assertFalse(context.reports_dir.exists())
         self.assertEqual(session.calls, 2)
@@ -101,8 +102,11 @@ class ValidationTests(unittest.TestCase):
         outcome, session = self.execute([baseline.tool_call("search_semantic_scholar"),
                                          baseline.tool_call("search_arxiv"), science.final_science()], context)
         self.assertEqual(outcome.status, "no_evidence")
-        self.assertIn("no_usable_evidence", outcome.reason)
-        self.assertIn("access_denied", outcome.reason)
+        self.assertNotIn("no_usable_evidence", outcome.reason)
+        self.assertNotIn("access_denied", outcome.reason)
+        events = read_trace(context.trace.path)
+        self.assertTrue(any(e["data"].get("error_code") == "access_denied" for e in events))
+        self.assertTrue(any(e["data"].get("error_code") == "no_usable_evidence" for e in events))
         self.assertIn("لا يثبت عدم وجود دراسات", outcome.reason)
         self.assertIsNone(context.final_content)
         self.assertEqual(session.calls, 3)

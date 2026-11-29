@@ -118,19 +118,19 @@ class ScientificTests(unittest.TestCase):
             self.assertNotIn("api_key", get.call_args.kwargs["params"])
         self.assertNotIn("fixture-private-value", context.trace.path.read_text())
 
-    def test_semantic_429_automatically_recovers_with_openalex(self):
+    def test_semantic_429_agent_recovers_with_openalex(self):
         get = Mock(side_effect=[response(status=429), response(openalex_data())])
         context = self.context(get)
-        outcome, _ = self.execute([baseline.tool_call("search_semantic_scholar"), final_science()], context)
+        outcome, _ = self.execute([baseline.tool_call("search_semantic_scholar"), baseline.tool_call("search_openalex"), final_science()], context)
         self.assertEqual(outcome.status, "degraded")
         self.assertEqual(context.calls, ["search_semantic_scholar", "search_openalex"])
         self.assertEqual(get.call_count, 2)
-        self.assertIn("rate_limited", outcome.response.summary)
-        self.assertTrue(any(e["event"] == "recovery_started" for e in read_trace(context.trace.path)))
+        self.assertIn("تعذّر الوصول", outcome.response.summary)
+        self.assertTrue(any(e["event"] == "tool_error" for e in read_trace(context.trace.path)))
 
     def test_mode_tools_are_isolated(self):
         names = {tool.name for tool in build_tools(self.context())}
-        self.assertEqual(names, {"search_semantic_scholar", "search_openalex", "search_arxiv", "save_report_to_disk"})
+        self.assertEqual(names, {"search_paper_finder", "search_asta", "search_semantic_scholar", "search_openalex", "search_arxiv", "save_report_to_disk"})
         model, session = baseline.OfflineTests.model(self, [])
         session.mode = "scientific"
         with self.assertRaises(BudgetStop):
@@ -216,13 +216,13 @@ class ScientificTests(unittest.TestCase):
         self.assertTrue(paper.evidence()["abstract_truncated"])
         self.assertEqual(len(paper.evidence()["abstract"]), 2200)
 
-    def test_ten_paper_limit(self):
+    def test_bounded_candidate_pool_retains_late_papers(self):
         context = self.context()
         def backend(query):
             return [make_paper(title=f"Fixture {query} {i}", abstract="Evidence", url=f"https://example.org/{query}-{i}", database="fixture") for i in range(5)]
         for query in ["a", "b", "c"]:
             context._scientific_lookup("search_openalex", query, backend)
-        self.assertEqual(len(context.papers), 10)
+        self.assertEqual(len(context.papers), 15)
 
     def test_metadata_only_does_not_crowd_out_abstracts(self):
         context = self.context()
@@ -232,7 +232,7 @@ class ScientificTests(unittest.TestCase):
         paper = make_paper(title="Useful evidence", abstract="Fixture abstract", url="https://example.org/useful", database="fixture")
         context._scientific_lookup("search_openalex", "new", lambda query: [paper])
         self.assertIn(paper.url, context.sources)
-        self.assertEqual(len(context.papers), 10)
+        self.assertEqual(len(context.papers), 11)
 
     def test_missing_authors_and_bad_landing_link_keep_valid_paper(self):
         data = openalex_data()
